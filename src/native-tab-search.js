@@ -9,7 +9,7 @@
 var FirefoxNativeTabSearch = (function () {
   'use strict';
 
-  const VERSION = '1.1.1';
+  const VERSION = '1.1.2';
   const LOG_PREFIX = '[Native Tab Search]';
   const HOST_ID = 'firefox-native-tab-search-host';
   const STYLE_ID = 'firefox-native-tab-search-style';
@@ -1439,6 +1439,78 @@ var FirefoxNativeTabSearch = (function () {
   const windowRefs = new Set();
   let initialized = false;
   let observer = null;
+  let quitObserver = null;
+  let quitObserverRegistered = false;
+
+  /**
+   * Restores one active filter before SessionStore takes its shutdown
+   * snapshot. The unload event is too late: by then Firefox may already have
+   * saved the hidden attribute of the tabs.
+   *
+   * @param {Window} win - Browser chrome window.
+   * @returns {void}
+   */
+  function restoreWindow(win) {
+    let instance = null;
+    try {
+      instance = win && win.__firefoxNativeTabSearchInstance || null;
+    } catch {
+      return;
+    }
+    if (!instance || !instance.session.active) return;
+    try {
+      clearSession(instance, { keepInput: false, showTabs: true });
+    } catch (err) {
+      warn('Could not restore tabs while closing:', err);
+    }
+  }
+
+  /**
+   * Restores every active filter during browser shutdown.
+   *
+   * @returns {void}
+   */
+  function restoreAllSessions() {
+    const windows = new Set(windowRefs);
+    try {
+      const services = getServices();
+      const enumerator = services.wm.getEnumerator('navigator:browser');
+      while (enumerator.hasMoreElements()) {
+        windows.add(enumerator.getNext());
+      }
+    } catch {
+      // The saved window references are still sufficient.
+    }
+    for (const win of windows) restoreWindow(win);
+  }
+
+  /**
+   * Registers the quit observer after SessionStore has initialized itself.
+   * Observer notification order matters here: a late observer can run after
+   * SessionStore has already collected the hidden tab state.
+   *
+   * @returns {void}
+   */
+  function registerQuitObserver() {
+    if (quitObserverRegistered) return;
+    try {
+      const services = getServices();
+      quitObserver = {
+        observe(subject, topic) {
+          if (topic === 'domwindowclosed') {
+            restoreWindow(subject);
+            return;
+          }
+          restoreAllSessions();
+        },
+      };
+      services.obs.addObserver(quitObserver, 'quit-application-granted');
+      services.obs.addObserver(quitObserver, 'domwindowclosed');
+      quitObserverRegistered = true;
+    } catch (err) {
+      warn('Could not register the quit observer:', err);
+    }
+  }
 
   /**
    * Starts the integration for existing and future browser windows.
@@ -1463,6 +1535,13 @@ var FirefoxNativeTabSearch = (function () {
 
     observer = {
       observe(subject, topic) {
+        if (
+          topic === 'sessionstore-windows-restored' ||
+          topic === 'sessionstore-single-window-restored'
+        ) {
+          registerQuitObserver();
+          return;
+        }
         if (topic !== 'browser-delayed-startup-finished') return;
         try {
           if (
@@ -1472,6 +1551,7 @@ var FirefoxNativeTabSearch = (function () {
           ) {
             windowRefs.add(subject);
             initWindow(subject);
+            registerQuitObserver();
           }
         } catch (err) {
           warn('browser-delayed-startup-finished handler failed:', err);
@@ -1479,6 +1559,8 @@ var FirefoxNativeTabSearch = (function () {
       },
     };
     services.obs.addObserver(observer, 'browser-delayed-startup-finished');
+    services.obs.addObserver(observer, 'sessionstore-windows-restored');
+    services.obs.addObserver(observer, 'sessionstore-single-window-restored');
     log(`Integration loaded (Firefox ${getFirefoxVersion()}, v${VERSION}).`);
   }
 
@@ -1492,11 +1574,25 @@ var FirefoxNativeTabSearch = (function () {
     initialized = false;
     if (observer) {
       try {
-        getServices().obs.removeObserver(observer, 'browser-delayed-startup-finished');
+        const services = getServices();
+        services.obs.removeObserver(observer, 'browser-delayed-startup-finished');
+        services.obs.removeObserver(observer, 'sessionstore-windows-restored');
+        services.obs.removeObserver(observer, 'sessionstore-single-window-restored');
       } catch {
         // Observer is gone.
       }
       observer = null;
+    }
+    if (quitObserver) {
+      try {
+        const services = getServices();
+        services.obs.removeObserver(quitObserver, 'quit-application-granted');
+        services.obs.removeObserver(quitObserver, 'domwindowclosed');
+      } catch {
+        // Observer is gone.
+      }
+      quitObserver = null;
+      quitObserverRegistered = false;
     }
     for (const win of Array.from(windowRefs)) {
       try {

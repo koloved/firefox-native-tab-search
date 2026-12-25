@@ -23,7 +23,8 @@ Tested on Windows with stable Firefox 159.0: filtering and clearing,
 pinned/active tabs, new tabs during a filter, external show, native tab groups,
 collapsed sidebar, `Ctrl+Alt+F`, and multiple windows. Fuzzy matching,
 Enter-to-open and the shortcut were re-verified end-to-end on stable Firefox
-159.0.1 and Nightly 161.0a1.
+159.0.1 and Nightly 161.0a1. Restoration of hidden tabs on window/browser close
+was verified end-to-end on stable Firefox 162.0.2.
 
 ## Install
 
@@ -62,6 +63,8 @@ To install into a non-standard location:
   finds *GitHub*.
 - Press **Enter** to open the best match and clear the filter.
 - Press **Esc** or click the clear button to restore the tabs.
+- Closing a window or Firefox also clears the filter and shows the tabs that
+  it hid before the session is saved.
 - The panel follows the Firefox light or dark theme.
 - **Active, pinned, and browser-protected tabs** cannot be hidden by Firefox and
   are reported by the counter.
